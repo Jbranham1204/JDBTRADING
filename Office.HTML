@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>JDBTRADING Bot Office</title>
+<style>
+  body { margin:0; background:#12151c; color:#e6e6e6; font-family:Arial,sans-serif; }
+  #top { display:flex; justify-content:space-between; align-items:center; padding:10px 16px; background:#1b202b; }
+  #top button { background:#2d6cdf; color:#fff; border:0; padding:6px 12px; margin-left:6px; border-radius:4px; cursor:pointer; }
+  #wrap { display:flex; gap:10px; padding:10px; }
+  canvas { background:#1a1f2a; border-radius:6px; }
+  #board { min-width:260px; background:#1b202b; border-radius:6px; padding:10px; font-size:13px; }
+  .row { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid #2a3140; }
+  .pos { color:#3ddc84; } .neg { color:#ff5a5a; }
+</style>
+</head>
+<body>
+<div id="top">
+  <div><b>JDBTRADING Bot Office</b> &nbsp; NQ: <span id="px">-</span></div>
+  <div>
+    <button id="pause">Pause</button>
+    <button id="speed">Speed: 1x</button>
+    <button id="reset">Reset</button>
+  </div>
+</div>
+<div id="wrap">
+  <canvas id="office" width="760" height="430"></canvas>
+  <div id="board"><b>Leaderboard</b><div id="rows"></div></div>
+</div>
+<canvas id="chart" width="1030" height="170" style="margin:0 10px 10px"></canvas>
+
+<script>
+// ---------- PRICE FEED (simulated NQ-style, one candle per step) ----------
+const TICK = 0.25, POINT_VALUE = 2; // MNQ = $2 per point
+let bars, price, regime, regimeLeft;
+
+function newFeed() {
+  bars = []; price = 21000; regime = 0; regimeLeft = 0;
+  for (let i = 0; i < 80; i++) bars.push(nextBar());
+}
+function nextBar() {
+  if (regimeLeft <= 0) {
+    regime = [-1, 0, 1][Math.floor(Math.random() * 3)];
+    regimeLeft = 15 + Math.floor(Math.random() * 40);
+  }
+  regimeLeft--;
+  const o = price;
+  const move = regime * 1.2 + (Math.random() - 0.5) * 14;
+  const c = Math.round((o + move) / TICK) * TICK;
+  const h = Math.round((Math.max(o, c) + Math.random() * 5) / TICK) * TICK;
+  const l = Math.round((Math.min(o, c) - Math.random() * 5) / TICK) * TICK;
+  price = c;
+  return { o, h, l, c };
+}
+
+// ---------- BOT STRATEGIES (1 = long, -1 = short, 0 = flat) ----------
+const sma = (n) => bars.slice(-n).reduce((a, b) => a + b.c, 0) / Math.min(n, bars.length);
+const strategies = {
+  "Trendy Tom": () => sma(5) > sma(20) ? 1 : -1,
+  "Fader Fran": () => { const d = price - sma(20); return d > 18 ? -1 : d < -18 ? 1 : 0; },
+  "Breakout Bo": () => {
+    const r = bars.slice(-21, -1);
+    const hi = Math.max(...r.map(b => b.h)), lo = Math.min(...r.map(b => b.l));
+    return price > hi ? 1 : price < lo ? -1 : 0;
+  },
+  "Sweep Sam": () => {
+    const r = bars.slice(-11, -1), b = bars[bars.length - 1];
+    const lo = Math.min(...r.map(x => x.l)), hi = Math.max(...r.map(x => x.h));
+    if (b.l < lo && b.c > lo) return 1;
+    if (b.h > hi && b.c < hi) return -1;
+    return 0;
+  },
+  "Random Randy": () => Math.random() < 0.1 ? (Math.random() < 0.5 ? 1 : -1) : 0
+};
+const COLORS = ["#ffb347", "#6ec6ff", "#c792ea", "#3ddc84", "#ff7a90"];
+
+// ---------- TRADERS ----------
+let traders;
+function newTraders() {
+  traders = Object.keys(strategies).map((name, i) => ({
+    name, color: COLORS[i], pos: 0, entry: 0, pnl: 0, wins: 0, trades: 0,
+    x: 90 + (i % 3) * 230, y: 90 + Math.floor(i / 3) * 200, mood: "😐"
+  }));
+}
+function step() {
+  bars.push(nextBar());
+  if (bars.length > 200) bars.shift();
+  for (const t of traders) {
+    const want = strategies[t.name]();
+    if (want !== t.pos) {
+      if (t.pos !== 0) { // close
+        const p = (price - t.entry) * t.pos * POINT_VALUE;
+        t.pnl += p; t.trades++; if (p > 0) t.wins++;
+        t.mood = p > 0 ? "😄" : "😫";
+      }
+      t.pos = want; t.entry = price;
+    }
+  }
+}
+function openPnl(t) { return t.pos ? (price - t.entry) * t.pos * POINT_VALUE : 0; }
+
+// ---------- DRAWING ----------
+const oc = document.getElementById("office"), ox = oc.getContext("2d");
+const cc = document.getElementById("chart"), cx = cc.getContext("2d");
+
+function drawOffice() {
+  ox.clearRect(0, 0, oc.width, oc.height);
+  ox.fillStyle = "#222a38"; ox.fillRect(0, 0, oc.width, oc.height);
+  for (const t of traders) {
+    const x = t.x, y = t.y;
+    // desk
+    ox.fillStyle = "#4a3b2a"; ox.fillRect(x - 60, y + 20, 140, 40);
+    // monitor
+    ox.fillStyle = "#0c0f14"; ox.fillRect(x - 30, y - 20, 80, 50);
+    ox.strokeStyle = t.pos > 0 ? "#3ddc84" : t.pos < 0 ? "#ff5a5a" : "#667";
+    ox.lineWidth = 2; ox.strokeRect(x - 30, y - 20, 80, 50);
+    ox.fillStyle = ox.strokeStyle; ox.font = "bold 12px Arial";
+    ox.fillText(t.pos > 0 ? "LONG" : t.pos < 0 ? "SHORT" : "FLAT", x - 14, y + 10);
+    // chair + person
+    ox.fillStyle = "#333"; ox.fillRect(x - 12, y + 62, 34, 10);
+    ox.fillStyle = t.color; ox.beginPath(); ox.arc(x + 5, y + 50, 14, 0, 7); ox.fill();
+    ox.font = "18px Arial"; ox.fillText(t.mood, x - 5, y + 56);
+    // name + pnl
+    ox.fillStyle = "#e6e6e6"; ox.font = "12px Arial";
+    ox.fillText(t.name, x - 40, y + 95);
+    const total = t.pnl + openPnl(t);
+    ox.fillStyle = total >= 0 ? "#3ddc84" : "#ff5a5a";
+    ox.fillText((total >= 0 ? "+$" : "-$") + Math.abs(total).toFixed(0), x - 40, y + 110);
+  }
+}
+function drawChart() {
+  cx.clearRect(0, 0, cc.width, cc.height);
+  const v = bars.slice(-100);
+  const hi = Math.max(...v.map(b => b.h)), lo = Math.min(...v.map(b => b.l));
+  const w = cc.width / v.length, sy = (p) => cc.height - 10 - ((p - lo) / (hi - lo || 1)) * (cc.height - 20);
+  v.forEach((b, i) => {
+    const up = b.c >= b.o, x = i * w + w / 2;
+    cx.strokeStyle = cx.fillStyle = up ? "#3ddc84" : "#ff5a5a";
+    cx.beginPath(); cx.moveTo(x, sy(b.h)); cx.lineTo(x, sy(b.l)); cx.stroke();
+    cx.fillRect(x - w * 0.3, Math.min(sy(b.o), sy(b.c)), w * 0.6, Math.max(1, Math.abs(sy(b.o) - sy(b.c))));
+  });
+}
+function drawBoard() {
+  const sorted = [...traders].sort((a, b) => (b.pnl + openPnl(b)) - (a.pnl + openPnl(a)));
+  document.getElementById("rows").innerHTML = sorted.map((t, i) => {
+    const total = t.pnl + openPnl(t), wr = t.trades ? Math.round(t.wins / t.trades * 100) : 0;
+    return `<div class="row"><span>${i + 1}. ${t.name} <small>(${t.trades}t, ${wr}%)</small></span>` +
+           `<span class="${total >= 0 ? "pos" : "neg"}">${total >= 0 ? "+" : "-"}$${Math.abs(total).toFixed(0)}</span></div>`;
+  }).join("");
+  document.getElementById("px").textContent = price.toFixed(2);
+}
+
+// ---------- LOOP + CONTROLS ----------
+let paused = false, speed = 1, timer;
+function frame() { step(); drawOffice(); drawChart(); drawBoard(); }
+function start() { clearInterval(timer); timer = setInterval(() => { if (!paused) frame(); }, 600 / speed); }
+function reset() { newFeed(); newTraders(); frame(); }
+
+document.getElementById("pause").onclick = (e) => { paused = !paused; e.target.textContent = paused ? "Resume" : "Pause"; };
+document.getElementById("speed").onclick = (e) => {
+  speed = speed === 1 ? 2 : speed === 2 ? 5 : speed === 5 ? 10 : 1;
+  e.target.textContent = "Speed: " + speed + "x"; start();
+};
+document.getElementById("reset").onclick = reset;
+
+reset(); start();
+</script>
+</body>
+</html>
